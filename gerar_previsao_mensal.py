@@ -228,12 +228,17 @@ def para_celsius(campo, anomalia=False):
 
 # ------------------------------------------------------------------ áreas
 def _ler_opcional(caminho, leitor):
-    if not os.path.isfile(caminho) and not os.path.isabs(caminho):
-        caminho = os.path.join(os.path.dirname(os.path.abspath(__file__)), caminho)
+    achado, obs = g.achar_arquivo(caminho)
+    if obs:
+        g.aviso_alto(obs)
+    if not achado:
+        g.aviso_alto(f"{caminho} não encontrado (nem na pasta do script): os mapas ficam sem essas cidades. "
+                     "Coloque o arquivo na raiz do repositório.")
+        return []
     try:
-        return leitor(caminho) if os.path.isfile(caminho) else []
-    except (ValueError, OSError) as e:
-        print(f"  AVISO: não consegui ler {caminho}: {e}")
+        return leitor(achado)
+    except (ValueError, OSError, KeyError) as e:
+        g.aviso_alto(f"não consegui ler {achado}: {e}")
         return []
 
 

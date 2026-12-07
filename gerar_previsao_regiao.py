@@ -782,6 +782,42 @@ def siglas_no_quadro(estados, extent, centro):
     return rotulos
 
 
+def achar_arquivo(nome):
+    """Acha um arquivo de apoio (ex.: cidades_mapa.csv) na pasta atual ou na do script.
+    Aceita também cópias renomeadas pelo navegador ("cidades_mapa (1).csv") e uma
+    subpasta. Devolve (caminho ou None, observação para o log)."""
+    import glob
+    if not nome:
+        return None, ""
+    if os.path.isabs(nome):
+        return (nome, "") if os.path.isfile(nome) else (None, "")
+    pastas = list(dict.fromkeys([os.getcwd(), os.path.dirname(os.path.abspath(__file__))]))
+    for pasta in pastas:
+        if os.path.isfile(os.path.join(pasta, nome)):
+            return os.path.join(pasta, nome), ""
+    base, ext = os.path.splitext(os.path.basename(nome))
+    alvo = _sem_acento(base).replace(" ", "_")
+    candidatos = []
+    for pasta in pastas:
+        for c in glob.glob(os.path.join(pasta, "*" + ext)) + glob.glob(os.path.join(pasta, "*", "*" + ext)):
+            nb = _sem_acento(os.path.splitext(os.path.basename(c))[0]).replace(" ", "_")
+            if nb == alvo or re.fullmatch(re.escape(alvo) + r"_?\(\d+\)|" + re.escape(alvo) + r"_?-_?c[oó]pia.*", nb):
+                candidatos.append(c)
+    if not candidatos:
+        return None, ""
+    achado = max(candidatos, key=os.path.getmtime)
+    if os.path.basename(achado) == os.path.basename(nome):
+        return achado, f"usando {os.path.relpath(achado)}: mova o arquivo para a pasta principal"
+    return achado, f"usando {os.path.relpath(achado)} no lugar de {nome} (renomeie para {nome})"
+
+
+def aviso_alto(texto):
+    """Aviso que precisa ser visto: no GitHub vira anotação amarela na página da execução."""
+    print(f"  AVISO: {texto}")
+    if os.environ.get("GITHUB_ACTIONS"):
+        print(f"::warning::{texto}")
+
+
 def ler_municipios(caminho):
     """CSV codigo_ibge,nome,uf,lat,lon,capital -> lista de dicionários."""
     import csv
@@ -2182,29 +2218,35 @@ def main():
 
     municipios = []
     # Sedes dos municípios: capitais nos mapas de estado e região; cidades do mapa de um ponto.
-    caminho_mun = args.municipios
-    if not os.path.isfile(caminho_mun) and not os.path.isabs(caminho_mun):
-        caminho_mun = os.path.join(os.path.dirname(os.path.abspath(__file__)), caminho_mun)
-    if os.path.isfile(caminho_mun):
+    precisa_cidades = not args.sem_estados or args.regioes_brasil or bool(args.ponto) or bool(pedidos)
+    caminho_mun, obs = achar_arquivo(args.municipios)
+    if obs:
+        aviso_alto(obs)
+    if caminho_mun:
         try:
             municipios = ler_municipios(caminho_mun)
             print(f"Municípios: {len(municipios)} de {caminho_mun}")
         except (ValueError, OSError) as e:
-            print(f"  AVISO: não consegui ler os municípios ({e}); uso só as cidades principais.")
-    elif args.ponto:
-        print(f"  AVISO: {args.municipios} não encontrado; uso só as cidades principais, que podem não aparecer.")
+            aviso_alto(f"não consegui ler {caminho_mun} ({e}); os mapas ficam sem capitais e sem as cidades do {args.cidades_mapa}.")
+    elif precisa_cidades:
+        aviso_alto(f"{args.municipios} não encontrado (nem na pasta do script): os mapas de estado e região ficam "
+                   f"sem as capitais e sem as cidades do {args.cidades_mapa}. Coloque o arquivo na raiz do repositório.")
     fixas = []  # cidades que devem aparecer nos mapas (cidades_mapa.csv)
-    caminho_fixas = args.cidades_mapa
-    if caminho_fixas and not os.path.isfile(caminho_fixas) and not os.path.isabs(caminho_fixas):
-        caminho_fixas = os.path.join(os.path.dirname(os.path.abspath(__file__)), caminho_fixas)
-    if caminho_fixas and os.path.isfile(caminho_fixas):
+    caminho_fixas, obs = achar_arquivo(args.cidades_mapa)
+    if obs:
+        aviso_alto(obs)
+    if caminho_fixas:
         if not municipios:
-            print(f"  AVISO: {args.cidades_mapa} precisa do {args.municipios} para achar as coordenadas.")
+            aviso_alto(f"{args.cidades_mapa} precisa do {args.municipios} para achar as coordenadas; "
+                       "só entram as cidades com lat e lon no próprio arquivo.")
         try:
             fixas = ler_cidades_mapa(caminho_fixas, municipios)
             print(f"Cidades do mapa: {len(fixas)} de {caminho_fixas}")
         except (ValueError, OSError, KeyError) as e:
-            print(f"  AVISO: não consegui ler {caminho_fixas}: {e}")
+            aviso_alto(f"não consegui ler {caminho_fixas}: {e}")
+    elif args.cidades_mapa and precisa_cidades:
+        aviso_alto(f"{args.cidades_mapa} não encontrado (nem na pasta do script): as cidades da sua lista não "
+                   "aparecem nos mapas. Coloque o arquivo na raiz do repositório.")
     # logo (opcional): resolve uma vez; se faltar, segue sem
     logo = None
     if args.logo:
@@ -2412,6 +2454,13 @@ def main():
               + (", ".join(c["nome"] for c in cids) or "nenhuma"))
         if len(cids) < 2:
             print(f"  AVISO: {nome_ponto}: menos de 2 cidades no quadro (ponto isolado ou sem o {MUNICIPIOS_PADRAO}).")
+
+    resumo_cidades = [(sub, cids) for sub, r, _, cids in alvos if r is not None and r.get("tipo") in ("estado", "regiao")]
+    if resumo_cidades:
+        print("Cidades enviadas aos mapas de estado e região (capitais e as da sua lista sempre aparecem; "
+              "as outras, se couberem):")
+        for sub, cids in resumo_cidades:
+            print(f"  {sub.replace(os.sep, '/')}: " + (", ".join(c["nome"] for c in cids) or "nenhuma"))
 
     if not alvos:
         sys.exit("Nenhum alvo válido — nada a gerar.")

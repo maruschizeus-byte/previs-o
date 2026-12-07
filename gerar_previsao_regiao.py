@@ -840,16 +840,55 @@ def _km(lat1, lon1, lat2, lon2):
     return 12742 * math.asin(min(1.0, math.sqrt(a)))
 
 
+SIM_REMOVER = {"sim", "s", "x", "1", "yes", "y", "true", "remover", "tirar"}
+
+
+def _linha_remover(r):
+    return _sem_acento((r.get("remover") or "").strip()) in SIM_REMOVER
+
+
+def ler_cidades_fora(caminho, municipios):
+    """Linhas do cidades_mapa.csv com remover=sim: cidades que não aparecem em mapa nenhum,
+    mesmo vindas do CSV das cidades principais ou da base de municípios."""
+    import csv
+    fora = []
+    with open(caminho, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f):
+            nome, uf = (r.get("nome") or "").strip(), (r.get("uf") or "").strip().upper()
+            if not nome or not _linha_remover(r):
+                continue
+            chave = _sem_acento(nome)
+            sedes = [m for m in municipios if _sem_acento(m["nome"]) == chave and (not uf or m["uf"] == uf)]
+            fora.append({"nome": nome, "chave": chave, "uf": uf, "sedes": sedes})
+    return fora
+
+
+def fora_do_mapa(cidade, fora):
+    """A cidade está na lista de remoção? Mesmo nome (sem acento e maiúsculas) e, quando
+    a remoção indica a UF, a mesma UF ou até 30 km da sede (o CSV principal não tem UF)."""
+    chave = _sem_acento(cidade.get("nome", ""))
+    for f in fora:
+        if chave != f["chave"]:
+            continue
+        if not f["uf"] or cidade.get("uf") == f["uf"]:
+            return True
+        if not cidade.get("uf") and (not f["sedes"] or any(
+                _km(cidade["lat"], cidade["lon"], m["lat"], m["lon"]) < 30 for m in f["sedes"])):
+            return True
+    return False
+
+
 def ler_cidades_mapa(caminho, municipios):
-    """cidades_mapa.csv (nome,uf[,lat,lon]) -> cidades com coordenadas. O nome é procurado
-    nos municípios sem acento; aceita abreviação se só houver uma cidade assim no estado.
-    Se a cidade não estiver no estado indicado, mas existir em um só outro, usa esse."""
+    """cidades_mapa.csv (nome,uf[,lat,lon][,remover]) -> cidades com coordenadas. O nome é
+    procurado nos municípios sem acento; aceita abreviação se só houver uma cidade assim no
+    estado. Se a cidade não estiver no estado indicado, mas existir em um só outro, usa esse.
+    Linhas com remover=sim ficam de fora (ver ler_cidades_fora)."""
     import csv
     saida = []
     with open(caminho, encoding="utf-8-sig", newline="") as f:
         for r in csv.DictReader(f):
             nome, uf = (r.get("nome") or "").strip(), (r.get("uf") or "").strip().upper()
-            if not nome:
+            if not nome or _linha_remover(r):
                 continue
             if (r.get("lat") or "").strip() and (r.get("lon") or "").strip():
                 try:
@@ -2232,6 +2271,7 @@ def main():
         aviso_alto(f"{args.municipios} não encontrado (nem na pasta do script): os mapas de estado e região ficam "
                    f"sem as capitais e sem as cidades do {args.cidades_mapa}. Coloque o arquivo na raiz do repositório.")
     fixas = []  # cidades que devem aparecer nos mapas (cidades_mapa.csv)
+    fora = []   # cidades que não aparecem em mapa nenhum (remover=sim no cidades_mapa.csv)
     caminho_fixas, obs = achar_arquivo(args.cidades_mapa)
     if obs:
         aviso_alto(obs)
@@ -2241,7 +2281,10 @@ def main():
                        "só entram as cidades com lat e lon no próprio arquivo.")
         try:
             fixas = ler_cidades_mapa(caminho_fixas, municipios)
+            fora = ler_cidades_fora(caminho_fixas, municipios)
             print(f"Cidades do mapa: {len(fixas)} de {caminho_fixas}")
+            if fora:
+                print("Cidades tiradas dos mapas: " + ", ".join(f"{c['nome']}{' (' + c['uf'] + ')' if c['uf'] else ''}" for c in fora))
         except (ValueError, OSError, KeyError) as e:
             aviso_alto(f"não consegui ler {caminho_fixas}: {e}")
     elif args.cidades_mapa and precisa_cidades:
@@ -2288,6 +2331,7 @@ def main():
                              and all(_km(f["lat"], f["lon"], c["lat"], c["lon"]) > 15 for c in cids)]
         except ValueError as e:
             sys.exit(f"ERRO nas cidades: {e}")
+        cids = [c for c in cids if not fora_do_mapa(c, fora)]  # remover=sim no cidades_mapa.csv
         sub = subdir_do_alvo(r, fundo_regioes)
         return (sub, r, ext, cids)
 
@@ -2426,7 +2470,7 @@ def main():
                 alvos.append((sub_m, reg_m, ext_m, []))
                 print(f"Alvo: grupo {g['nome']} -> {sub_m}  pontos: {', '.join(p['nome'] for p in pontos_m) or 'nenhum'}")
 
-    base_cidades = municipios or [dict(c, capital=False) for c in cidades_arquivo]
+    base_cidades = [c for c in municipios or [dict(c, capital=False) for c in cidades_arquivo] if not fora_do_mapa(c, fora)]
     for nome_ponto, coordenada in args.ponto or []:
         nome_ponto = " ".join(str(nome_ponto).split())
         if not nome_ponto:
@@ -2447,7 +2491,8 @@ def main():
                  "pontos": [{"nome": nome_ponto, "lat": lat, "lon": lon}], "poligonos": [],
                  "campos": {}, "chaves": [], "arquivo": "", "contornos": [], "rotulos_contornos": [],
                  "rotulos": siglas_no_quadro(fundo_regioes, ext_p, (lon, lat))}
-        cids = cidades_perto_do_ponto(lat, lon, ext_p, base_cidades, cidades_arquivo, fixas=fixas)
+        cids = cidades_perto_do_ponto(lat, lon, ext_p, base_cidades,
+                                      [c for c in cidades_arquivo if not fora_do_mapa(c, fora)], fixas=fixas)
         alvos.append((_pasta_segura(nome_ponto), reg_p, ext_p, cids))
         print(f"Alvo: ponto {nome_ponto} ({lat:.5f}, {lon:.5f}) -> {_pasta_segura(nome_ponto)}/  "
               f"{args.raio:g} km para cada lado{', ' + uf if uf else ''} | cidades: "
@@ -2455,6 +2500,8 @@ def main():
         if len(cids) < 2:
             print(f"  AVISO: {nome_ponto}: menos de 2 cidades no quadro (ponto isolado ou sem o {MUNICIPIOS_PADRAO}).")
 
+    if fora:  # remoções valem para todos os mapas, de qualquer origem
+        alvos = [(sub, r, ext, [c for c in cids if not fora_do_mapa(c, fora)]) for sub, r, ext, cids in alvos]
     resumo_cidades = [(sub, cids) for sub, r, _, cids in alvos if r is not None and r.get("tipo") in ("estado", "regiao")]
     if resumo_cidades:
         print("Cidades enviadas aos mapas de estado e região (capitais e as da sua lista sempre aparecem; "

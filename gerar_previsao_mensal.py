@@ -247,6 +247,7 @@ def montar_alvos(args, fundo, mesos):
     cidades = _ler_opcional(args.cidades, g.ler_cidades)          # uma por mesorregião
     municipios = _ler_opcional(args.municipios, g.ler_municipios)  # para achar as capitais
     fixas = _ler_opcional(args.cidades_mapa, lambda c: g.ler_cidades_mapa(c, municipios)) if municipios else []
+    fora = _ler_opcional(args.cidades_mapa, lambda c: g.ler_cidades_fora(c, municipios)) if municipios else []
     print(f"Cidades: {len(cidades)} principais, {len(fixas)} do cidades_mapa.csv, {len(municipios)} municípios")
     caixas = [g.bbox_enquadramento(r) for r in fundo]
     lo0, la0 = min(c[0] for c in caixas), min(c[1] for c in caixas)
@@ -289,6 +290,8 @@ def montar_alvos(args, fundo, mesos):
                        nome_mapa=f"{gr['nome']} — {g.UF_NOMES[gr['uf']]}")
             b = g.bbox_enquadramento(estado)
             alvos.append((g._pasta_segura(gr["nome"]), reg, (b[0] - m, b[2] + m, b[1] - m, b[3] + m), []))
+    if fora:  # cidades com remover=sim no cidades_mapa.csv não aparecem em mapa nenhum
+        alvos = [(sub, r, e, [c for c in cids if not g.fora_do_mapa(c, fora)]) for sub, r, e, cids in alvos]
     return alvos
 
 
